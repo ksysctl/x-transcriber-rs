@@ -61,6 +61,7 @@ On Windows write it with forward slashes, such as `"C:/Users/me/Transcripts"`.
 
 aac, flac, m4a, mp3, oga, ogg, opus, wav, wma, mp4, mkv, mov, webm.
 WMA, AC-3, surround (more than two channels) AAC/Opus and some HE-AAC files need [FFmpeg](https://ffmpeg.org) installed.
+A recording can last up to 6 hours, which limits the memory used; split longer ones.
 
 ## Command line
 

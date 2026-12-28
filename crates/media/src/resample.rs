@@ -79,6 +79,12 @@ impl Resampler {
         r
     }
 
+    /// Samples still to be appended, tail included, if `input` more samples are fed.
+    pub(crate) fn upcoming(&self, input: usize) -> usize {
+        let total = ((self.consumed + input as u64) * self.up).div_ceil(self.down);
+        (total - self.produced) as usize
+    }
+
     /// Feeds input samples and appends every output sample that is now computable.
     pub(crate) fn push(&mut self, input: &[f32], out: &mut Vec<f32>) {
         if self.table.is_empty() {
