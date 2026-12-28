@@ -268,7 +268,13 @@ fn cancellation() {
 #[test]
 fn odd_file_names() {
     let data = fs::read(fixture("tone.wma")).unwrap();
-    let file = Temp::new("-concat:a|b é.wma", &data);
+    // Windows does not allow `:` nor `|` in names.
+    let name = if cfg!(windows) {
+        "-concat,a b é.wma"
+    } else {
+        "-concat:a|b é.wma"
+    };
+    let file = Temp::new(name, &data);
     if has_ffmpeg() {
         check("odd name", &run(&file.0).unwrap());
     }
