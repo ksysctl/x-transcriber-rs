@@ -1,0 +1,161 @@
+import { Button, ComboBox, ProgressIndicator, TextEdit, Palette } from "std-widgets.slint";
+
+export component MainWindow inherits Window {
+    in property <image> app-icon;
+    in property <string> file-name;
+    in property <[string]> model-names;
+    in-out property <int> model-index;
+    in property <[string]> language-names;
+    in-out property <int> language-index;
+    in property <bool> language-enabled: true;
+    in property <string> hint;
+    in property <string> download-note;
+    in property <bool> model-missing;
+    in property <bool> busy;
+    in property <bool> can-transcribe;
+    in property <bool> can-open-folder;
+    in property <float> progress;
+    in property <bool> indeterminate;
+    in property <string> status;
+    in property <bool> failed;
+    in-out property <string> transcript;
+
+    callback choose-file();
+    callback model-selected();
+    callback language-selected();
+    callback transcribe();
+    callback cancel();
+    callback copied();
+    callback open-folder();
+    callback download();
+    // Raised from Rust to make the UI thread read messages from background work.
+    callback poll-events();
+
+    title: "X Transcriber";
+    icon: root.app-icon;
+    preferred-width: 760px;
+    preferred-height: 560px;
+    min-width: 560px;
+    min-height: 420px;
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 10px;
+
+        HorizontalLayout {
+            spacing: 10px;
+            Text {
+                text: root.file-name == "" ? "No audio or video file selected" : root.file-name;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                overflow: elide;
+            }
+            Button {
+                text: "Choose file…";
+                enabled: !root.busy;
+                clicked => { root.choose-file(); }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 10px;
+            Text {
+                text: "Language";
+                vertical-alignment: center;
+            }
+            ComboBox {
+                accessible-label: "Language";
+                model: root.language-names;
+                current-index <=> root.language-index;
+                enabled: root.language-enabled && !root.busy;
+                selected => { root.language-selected(); }
+            }
+            Text {
+                text: "Model";
+                vertical-alignment: center;
+            }
+            ComboBox {
+                accessible-label: "Model";
+                horizontal-stretch: 1;
+                model: root.model-names;
+                current-index <=> root.model-index;
+                enabled: !root.busy;
+                selected => { root.model-selected(); }
+            }
+        }
+
+        Text {
+            text: root.hint;
+            wrap: word-wrap;
+            opacity: 0.7;
+        }
+
+        if root.model-missing: HorizontalLayout {
+            spacing: 10px;
+            Text {
+                text: root.download-note;
+                wrap: word-wrap;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            Button {
+                text: "Download";
+                primary: true;
+                enabled: !root.busy;
+                clicked => { root.download(); }
+            }
+        }
+
+        ProgressIndicator {
+            progress: root.progress;
+            indeterminate: root.indeterminate;
+        }
+
+        Text {
+            text: root.status;
+            wrap: word-wrap;
+            color: root.failed ? (Palette.color-scheme == ColorScheme.dark ? #ff8a80 : #b3261e) : Palette.foreground;
+        }
+
+        transcript-box := TextEdit {
+            accessible-label: "Transcript";
+            vertical-stretch: 1;
+            wrap: word-wrap;
+            placeholder-text: "The transcript will appear here.";
+            text <=> root.transcript;
+        }
+
+        HorizontalLayout {
+            spacing: 10px;
+            Button {
+                text: "Copy text";
+                enabled: root.transcript != "";
+                clicked => {
+                    transcript-box.select-all();
+                    transcript-box.copy();
+                    transcript-box.clear-selection();
+                    root.copied();
+                }
+            }
+            Button {
+                text: "Open folder";
+                enabled: root.can-open-folder;
+                clicked => { root.open-folder(); }
+            }
+            Rectangle {
+                horizontal-stretch: 1;
+            }
+            Button {
+                text: "Cancel";
+                enabled: root.busy;
+                clicked => { root.cancel(); }
+            }
+            Button {
+                text: "Transcribe";
+                primary: true;
+                enabled: root.can-transcribe && !root.busy;
+                clicked => { root.transcribe(); }
+            }
+        }
+    }
+}

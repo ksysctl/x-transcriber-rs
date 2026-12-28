@@ -1,4 +1,12 @@
 //! Media decoding to 16 kHz mono PCM. Public signatures are the contract with the app crate.
+//!
+//! Decoding is done in process with symphonia and libopus. Files it cannot handle
+//! (WMA, HE-AAC, AAC with more than two channels, unusual codecs) are passed to an
+//! `ffmpeg` executable if one is on PATH.
+mod ffmpeg;
+mod native;
+mod resample;
+
 use std::{fmt, path::Path, sync::atomic::AtomicBool};
 
 pub const SAMPLE_RATE: u32 = 16_000;
@@ -33,6 +41,60 @@ pub fn is_supported(path: &Path) -> bool {
         .is_some_and(|e| EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
 }
 
-pub fn decode(_path: &Path, _cancel: &AtomicBool) -> Result<Vec<f32>, Error> {
-    todo!()
+pub fn decode(path: &Path, cancel: &AtomicBool) -> Result<Vec<f32>, Error> {
+    decode_with("ffmpeg", path, cancel)
+}
+
+fn decode_with(ffmpeg: &str, path: &Path, cancel: &AtomicBool) -> Result<Vec<f32>, Error> {
+    match native::decode(path, cancel) {
+        Err(native @ (Error::Unsupported(_) | Error::NoAudio)) => {
+            match ffmpeg::decode(ffmpeg, path, cancel) {
+                Some(result) => result,
+                None => Err(match native {
+                    Error::Unsupported(detail) => Error::Unsupported(format!(
+                        "{detail}. This format needs FFmpeg installed, \
+                         or convert the file to WAV, MP3, M4A or FLAC"
+                    )),
+                    other => other,
+                }),
+            }
+        }
+        result => result,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_ffmpeg_is_explained() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tone.wma");
+        let cancel = AtomicBool::new(false);
+        match decode_with("no-such-ffmpeg-program", &path, &cancel) {
+            Err(Error::Unsupported(m)) => assert!(m.contains("needs FFmpeg"), "{m}"),
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
+    fn signalled_he_aac_is_refused_natively() {
+        // Replace the AAC-LC AudioSpecificConfig with a hierarchical SBR one of the
+        // same length: SBR (5), 44.1 kHz, stereo, extension rate 88.2 kHz, LC (2).
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tone.m4a");
+        let mut data = std::fs::read(fixture).unwrap();
+        let at = data
+            .windows(5)
+            .position(|w| w == [0x12, 0x10, 0x56, 0xe5, 0x00]);
+        let at = at.expect("no AudioSpecificConfig");
+        data[at..at + 5].copy_from_slice(&[0x2a, 0x10, 0x88, 0x00, 0x00]);
+        let path = std::env::temp_dir().join(format!("media-he-aac-{}.m4a", std::process::id()));
+        std::fs::write(&path, data).unwrap();
+        let result = native::decode(&path, &AtomicBool::new(false));
+        let _ = std::fs::remove_file(&path);
+        match result {
+            Err(Error::Unsupported(m)) => assert!(m.contains("too complex"), "{m}"),
+            other => panic!("unexpected {:?}", other.map(|s| s.len())),
+        }
+    }
 }

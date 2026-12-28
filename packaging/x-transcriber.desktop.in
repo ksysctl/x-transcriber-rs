@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=X Transcriber
+Comment=Private, offline audio and video transcription
+Exec="@BIN@" %f
+Icon=x-transcriber
+Terminal=false
+Categories=AudioVideo;Audio;Utility;
+StartupWMClass=x-transcriber
