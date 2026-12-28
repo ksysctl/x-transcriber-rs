@@ -1,0 +1,8 @@
+[package]
+name = "x-transcriber"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+engine = { path = "../engine" }
+media = { path = "../media" }
