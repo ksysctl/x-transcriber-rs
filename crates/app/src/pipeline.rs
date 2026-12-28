@@ -8,6 +8,7 @@ use std::{
 use engine::{Options, Segment};
 
 use crate::{
+    local,
     models::{self, Model},
     settings::Language,
 };
@@ -115,6 +116,7 @@ pub fn threads() -> usize {
 }
 
 pub fn check_source(source: &Path) -> Result<(), Error> {
+    local::check(source).map_err(Error::Failed)?;
     if !source.is_file() {
         return Err(Error::Failed(format!("No such file: {}", source.display())));
     }

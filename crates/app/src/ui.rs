@@ -15,7 +15,7 @@ use std::{
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::{
-    download, models, output,
+    download, local, models, output,
     pipeline::{self, Job, Real, Runner, Stage},
     settings::{self, Language, Settings},
 };
@@ -450,6 +450,10 @@ pub fn run(file: Option<PathBuf>) -> Result<(), String> {
             Ok(stored) => state.settings.output_dir = stored.output_dir,
             Err(message) => return set_status(&window, message, true),
         }
+        let output_dir = state.settings.output_folder();
+        if let Some(Err(message)) = output_dir.as_deref().map(local::check) {
+            return set_status(&window, format!("output_dir: {message}"), true);
+        }
         let model = state.settings.model;
         let Some(model_path) = models::find(model) else {
             refresh(&window, &state);
@@ -461,7 +465,7 @@ pub fn run(file: Option<PathBuf>) -> Result<(), String> {
             model,
             model_path,
             language: state.settings.language,
-            output_dir: state.settings.output_folder(),
+            output_dir,
             cancel: cancel.clone(),
         };
         if !job_sender

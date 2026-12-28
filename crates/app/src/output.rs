@@ -9,6 +9,8 @@ use std::{
 
 use engine::Segment;
 
+use crate::local;
+
 fn lines(segments: &[Segment]) -> impl Iterator<Item = (&Segment, &str)> {
     segments
         .iter()
@@ -70,6 +72,7 @@ pub fn save(
             Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
             _ => PathBuf::from("."),
         });
+    local::check(&folder)?;
     let stem = source.file_stem().unwrap_or(OsStr::new("transcript"));
     let mut written: Vec<PathBuf> = Vec::new();
     let outputs = [

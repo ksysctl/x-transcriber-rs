@@ -7,6 +7,8 @@ One executable per system: no Python, no installer, no account.
 
 Audio and transcripts never leave the computer. The app uses the network only when you press **Download** to fetch a model, and the button says how large it is and where it comes from. There is no telemetry and no update check.
 
+Windows itself uses the network to open files on other computers, so paths such as `\\server\share` are refused for both recordings and transcripts. The app cannot recognise every case: mapped drives, mounted shares, links to them, and folders that OneDrive, Dropbox and similar programs sync look like local ones. If a recording is confidential, keep it and `output_dir` out of those.
+
 For fully offline use, put the model files in a folder named `models` beside the executable.
 
 ## Build

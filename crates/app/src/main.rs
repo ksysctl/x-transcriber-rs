@@ -4,6 +4,7 @@
 mod args;
 mod cli;
 mod download;
+mod local;
 mod models;
 mod output;
 mod pipeline;
