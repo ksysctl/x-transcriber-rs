@@ -5867,7 +5867,6 @@ dependencies = [
  "media",
  "num_cpus",
  "rfd",
- "serde",
  "serde_json",
  "sha2",
  "slint",
