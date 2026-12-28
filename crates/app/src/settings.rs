@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use serde_json::{json, Value};
+use serde_json::{Map, Value};
 
 use crate::models;
 
@@ -70,15 +70,11 @@ pub fn path() -> Option<PathBuf> {
 }
 
 impl Settings {
-    /// Anything missing or unreadable falls back to its default.
-    pub fn load_from(path: &Path) -> Self {
+    /// Missing or unknown values fall back to their defaults. A file that cannot be
+    /// understood is an error, because its `output_dir` would be silently ignored.
+    pub fn load_from(path: &Path) -> Result<Self, String> {
         let mut settings = Settings::default();
-        let Some(stored) = fs::read(path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-        else {
-            return settings;
-        };
+        let stored = read(path)?;
         let text = |key: &str| stored.get(key).and_then(Value::as_str);
         if let Some(language) = text("language").and_then(Language::from_code) {
             settings.language = language;
@@ -89,27 +85,21 @@ impl Settings {
         if let Some(dir) = text("output_dir") {
             settings.output_dir = dir.into();
         }
-        settings
+        Ok(settings)
     }
 
-    pub fn load() -> Self {
-        path().map_or_else(Settings::default, |p| Settings::load_from(&p))
+    pub fn load() -> Result<Self, String> {
+        path().map_or_else(|| Ok(Settings::default()), |p| Settings::load_from(&p))
     }
 
-    /// Writes a temporary file and renames it, so a crash cannot leave half a file.
-    pub fn save_to(&self, path: &Path) -> io::Result<()> {
-        let folder = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
-        fs::create_dir_all(folder)?;
-        let value = json!({
-            "language": self.language.code(),
-            "model": self.model.id,
-            "output_dir": self.output_dir,
-        });
-        let temporary = path.with_extension(format!("json.{}.tmp", std::process::id()));
-        fs::write(&temporary, format!("{value:#}\n"))?;
-        fs::rename(&temporary, path).inspect_err(|_| {
-            let _ = fs::remove_file(&temporary);
-        })
+    /// Saves the choices made in the window. `output_dir` is only edited by hand, so
+    /// what the file says is kept.
+    pub fn save_choices_to(&self, path: &Path) -> Result<(), String> {
+        let mut stored = read(path)?;
+        stored.insert("language".into(), self.language.code().into());
+        stored.insert("model".into(), self.model.id.into());
+        stored.entry("output_dir").or_insert_with(|| "".into());
+        write(path, &stored.into()).map_err(|e| format!("Could not save the settings: {e}"))
     }
 
     pub fn output_folder(&self) -> Option<PathBuf> {
@@ -127,6 +117,36 @@ impl Settings {
     }
 }
 
+/// The stored values, or none if there is no file yet.
+fn read(path: &Path) -> Result<Map<String, Value>, String> {
+    let problem = |e: String| {
+        format!(
+            "The settings file has a mistake: {e}. Correct or delete {}. \
+             Folders must be written with / or \\\\, not a single \\.",
+            path.display()
+        )
+    };
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Map::new()),
+        Err(e) => return Err(format!("Could not read {}: {e}", path.display())),
+    };
+    // Some Windows editors start the file with a byte order mark.
+    let text = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+    serde_json::from_slice(text).map_err(|e| problem(e.to_string()))
+}
+
+/// Writes a temporary file and renames it, so a crash cannot leave half a file.
+fn write(path: &Path, value: &Value) -> io::Result<()> {
+    let folder = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    fs::create_dir_all(folder)?;
+    let temporary = path.with_extension(format!("json.{}.tmp", std::process::id()));
+    fs::write(&temporary, format!("{value:#}\n"))?;
+    fs::rename(&temporary, path).inspect_err(|_| {
+        let _ = fs::remove_file(&temporary);
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -139,35 +159,62 @@ mod tests {
         let settings = Settings {
             language: Language::Auto,
             model: models::by_id("turbo").unwrap(),
-            output_dir: "/out".into(),
+            output_dir: String::new(),
         };
-        settings.save_to(&path).unwrap();
-        settings.save_to(&path).unwrap();
-        assert_eq!(Settings::load_from(&path), settings);
+        settings.save_choices_to(&path).unwrap();
+        settings.save_choices_to(&path).unwrap();
+        assert_eq!(Settings::load_from(&path), Ok(settings));
         assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
         fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]
-    fn bad_files_fall_back_to_defaults() {
+    fn saving_keeps_an_output_folder_edited_by_hand() {
+        let folder = temp_dir("settings-edited");
+        let path = folder.join("settings.json");
+        let mut settings = Settings::default();
+        settings.save_choices_to(&path).unwrap();
+        fs::write(&path, r#"{"output_dir": "/edited"}"#).unwrap();
+        settings.model = models::by_id("base").unwrap();
+        settings.save_choices_to(&path).unwrap();
+        let loaded = Settings::load_from(&path).unwrap();
+        assert_eq!(loaded.output_dir, "/edited");
+        assert_eq!(loaded.model.id, "base");
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn mistakes_are_reported_and_never_overwritten() {
         let folder = temp_dir("settings-bad");
         let path = folder.join("settings.json");
-        assert_eq!(Settings::load_from(&path), Settings::default());
+        assert_eq!(Settings::load_from(&path), Ok(Settings::default()));
         for bad in [
             &b"{not json"[..],
             b"[1,2]",
             b"\xff\xfe",
-            b"{\"language\": 5}",
+            br#"{"output_dir": "C:\Users\me"}"#,
         ] {
             fs::write(&path, bad).unwrap();
-            assert_eq!(Settings::load_from(&path), Settings::default());
+            let message = Settings::load_from(&path).unwrap_err();
+            assert!(message.contains("settings.json"), "{message}");
+            assert!(Settings::default().save_choices_to(&path).is_err());
+            assert_eq!(fs::read(&path).unwrap(), bad);
         }
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn unknown_values_fall_back_to_defaults() {
+        let folder = temp_dir("settings-unknown");
+        let path = folder.join("settings.json");
+        fs::write(&path, "\u{feff}{\"language\": 5}").unwrap();
+        assert_eq!(Settings::load_from(&path), Ok(Settings::default()));
         fs::write(
             &path,
             r#"{"language":"en","model":"gone","recent_files":["a"]}"#,
         )
         .unwrap();
-        let loaded = Settings::load_from(&path);
+        let loaded = Settings::load_from(&path).unwrap();
         assert_eq!(loaded.language, Language::English);
         assert_eq!(loaded.model, Settings::default().model);
         fs::remove_dir_all(folder).unwrap();

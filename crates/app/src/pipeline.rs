@@ -17,6 +17,16 @@ pub enum Stage {
 }
 
 #[derive(Debug, PartialEq)]
+pub struct Transcript {
+    pub segments: Vec<Segment>,
+    /// Part of the file could not be read.
+    pub damaged: bool,
+}
+
+/// Shown when a transcript comes from a damaged file.
+pub const DAMAGED: &str = "Part of the file is damaged, so some speech may be missing.";
+
+#[derive(Debug, PartialEq)]
 pub enum Error {
     Cancelled,
     Failed(String),
@@ -43,7 +53,7 @@ impl From<engine::Error> for Error {
 /// The slow, external parts, so that the flow can be tested without models.
 pub trait Backend {
     type Engine;
-    fn decode(&self, path: &Path, cancel: &AtomicBool) -> Result<Vec<f32>, media::Error>;
+    fn decode(&self, path: &Path, cancel: &AtomicBool) -> Result<media::Audio, media::Error>;
     fn load(&self, model: &Path, kind: ModelKind) -> Result<Self::Engine, engine::Error>;
     fn transcribe(
         &self,
@@ -60,7 +70,7 @@ pub struct Real;
 impl Backend for Real {
     type Engine = engine::Engine;
 
-    fn decode(&self, path: &Path, cancel: &AtomicBool) -> Result<Vec<f32>, media::Error> {
+    fn decode(&self, path: &Path, cancel: &AtomicBool) -> Result<media::Audio, media::Error> {
         media::decode(path, cancel)
     }
 
@@ -123,7 +133,7 @@ impl<B: Backend> Runner<B> {
         job: &Job,
         cancel: &AtomicBool,
         stage: &mut dyn FnMut(Stage),
-    ) -> Result<Vec<Segment>, Error> {
+    ) -> Result<Transcript, Error> {
         let check = || {
             if cancel.load(Ordering::Relaxed) {
                 Err(Error::Cancelled)
@@ -133,7 +143,7 @@ impl<B: Backend> Runner<B> {
         };
         check_source(job.source)?;
         stage(Stage::Decoding);
-        let pcm = self.backend.decode(job.source, cancel)?;
+        let audio = self.backend.decode(job.source, cancel)?;
         check()?;
 
         let mut engine = match self.cache.take() {
@@ -154,7 +164,7 @@ impl<B: Backend> Runner<B> {
             self.backend
                 .transcribe(
                     &mut engine,
-                    &pcm,
+                    &audio.samples,
                     &options,
                     &mut |p| stage(Stage::Transcribing(p.clamp(0.0, 1.0))),
                     cancel,
@@ -167,7 +177,10 @@ impl<B: Backend> Runner<B> {
         }
         let segments = result?;
         check()?;
-        Ok(segments)
+        Ok(Transcript {
+            segments,
+            damaged: audio.damaged,
+        })
     }
 }
 
@@ -186,8 +199,11 @@ mod tests {
 
     impl Backend for &Fake {
         type Engine = ();
-        fn decode(&self, _: &Path, _: &AtomicBool) -> Result<Vec<f32>, media::Error> {
-            Ok(vec![0.0; 16])
+        fn decode(&self, _: &Path, _: &AtomicBool) -> Result<media::Audio, media::Error> {
+            Ok(media::Audio {
+                samples: vec![0.0; 16],
+                damaged: true,
+            })
         }
         fn load(&self, _: &Path, _: ModelKind) -> Result<(), engine::Error> {
             self.loads.set(self.loads.get() + 1);
@@ -225,11 +241,12 @@ mod tests {
             model_path: Path::new(path),
             language,
         };
-        runner
+        let transcript = runner
             .run(&job("turbo", "t", Language::English), &cancel, &mut |s| {
                 stages.push(s)
             })
             .unwrap();
+        assert!(transcript.damaged);
         assert_eq!(
             stages,
             [

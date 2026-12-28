@@ -10,12 +10,18 @@ use std::{
 use crate::{
     args::CliOptions,
     models, output,
-    pipeline::{Error, Job, Real, Runner, Stage},
+    pipeline::{Error, Job, Real, Runner, Stage, DAMAGED},
     settings::Settings,
 };
 
 pub fn run(options: &CliOptions) -> ExitCode {
-    let settings = Settings::load();
+    let settings = match Settings::load() {
+        Ok(settings) => settings,
+        Err(message) => {
+            eprintln!("x-transcriber: {message}");
+            return ExitCode::FAILURE;
+        }
+    };
     let model = options.model.unwrap_or(settings.model);
     let language = options.language.unwrap_or(settings.language);
     if options.language.is_some() && !model.chooses_language() {
@@ -66,7 +72,11 @@ pub fn run(options: &CliOptions) -> ExitCode {
                 Error::Cancelled => "Cancelled".to_string(),
                 Error::Failed(m) => m,
             })
-            .and_then(|segments| {
+            .and_then(|transcript| {
+                if transcript.damaged {
+                    eprintln!("Warning: {DAMAGED}");
+                }
+                let segments = transcript.segments;
                 if options.stdout {
                     writeln!(std::io::stdout(), "{}", output::plain_text(&segments))
                         .map_err(|e| format!("could not write: {e}"))

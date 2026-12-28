@@ -4,9 +4,11 @@
 //! (WMA, HE-AAC, AAC with more than two channels, unusual codecs) are passed to an
 //! `ffmpeg` executable if one is on PATH.
 mod ffmpeg;
+mod mp4;
 mod native;
 mod resample;
 
+use native::Damage;
 use std::{fmt, path::Path, sync::atomic::AtomicBool};
 
 pub const SAMPLE_RATE: u32 = 16_000;
@@ -34,6 +36,14 @@ impl fmt::Display for Error {
 }
 impl std::error::Error for Error {}
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct Audio {
+    /// Silence stands in for gaps, so positions match the times a player shows.
+    pub samples: Vec<f32>,
+    /// Part of the file could not be read, so some audio may be missing.
+    pub damaged: bool,
+}
+
 /// Case-insensitive extension check.
 pub fn is_supported(path: &Path) -> bool {
     path.extension()
@@ -41,15 +51,19 @@ pub fn is_supported(path: &Path) -> bool {
         .is_some_and(|e| EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
 }
 
-pub fn decode(path: &Path, cancel: &AtomicBool) -> Result<Vec<f32>, Error> {
+pub fn decode(path: &Path, cancel: &AtomicBool) -> Result<Audio, Error> {
     decode_with("ffmpeg", path, cancel)
 }
 
-fn decode_with(ffmpeg: &str, path: &Path, cancel: &AtomicBool) -> Result<Vec<f32>, Error> {
+fn decode_with(ffmpeg: &str, path: &Path, cancel: &AtomicBool) -> Result<Audio, Error> {
+    let intact = |samples| Audio {
+        samples,
+        damaged: false,
+    };
     match native::decode(path, cancel) {
         Err(native @ (Error::Unsupported(_) | Error::NoAudio)) => {
             match ffmpeg::decode(ffmpeg, path, cancel) {
-                Some(result) => result,
+                Some(result) => result.map(intact),
                 None => Err(match native {
                     Error::Unsupported(detail) => Error::Unsupported(format!(
                         "{detail}. This format needs FFmpeg installed, \
@@ -59,7 +73,22 @@ fn decode_with(ffmpeg: &str, path: &Path, cancel: &AtomicBool) -> Result<Vec<f32
                 }),
             }
         }
-        result => result,
+        // FFmpeg can often find the audio after a damaged place.
+        Ok((samples, Damage::Stopped)) => match ffmpeg::decode(ffmpeg, path, cancel) {
+            Some(Err(Error::Cancelled)) => Err(Error::Cancelled),
+            Some(Ok(more)) if more.len() > samples.len() => Ok(Audio {
+                samples: more,
+                damaged: true,
+            }),
+            _ => Ok(Audio {
+                samples,
+                damaged: true,
+            }),
+        },
+        result => result.map(|(samples, damage)| Audio {
+            samples,
+            damaged: damage != Damage::None,
+        }),
     }
 }
 
@@ -94,7 +123,7 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         match result {
             Err(Error::Unsupported(m)) => assert!(m.contains("too complex"), "{m}"),
-            other => panic!("unexpected {:?}", other.map(|s| s.len())),
+            other => panic!("unexpected {:?}", other.map(|(s, _)| s.len())),
         }
     }
 }

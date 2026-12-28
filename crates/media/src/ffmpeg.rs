@@ -50,7 +50,19 @@ pub(crate) fn decode(
         ])
         .arg(input)
         .args([
-            "-vn", "-sn", "-dn", "-ac", "1", "-ar", "16000", "-f", "f32le", "-",
+            "-vn",
+            "-sn",
+            "-dn",
+            // Silence in place of a late start or a gap keeps later times right.
+            "-af",
+            "aresample=async=1:first_pts=0",
+            "-ac",
+            "1",
+            "-ar",
+            "16000",
+            "-f",
+            "f32le",
+            "-",
         ])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

@@ -27,6 +27,7 @@ enum Event {
     Stage(Stage),
     Transcribed {
         text: String,
+        damaged: bool,
         saved: Result<Vec<PathBuf>, String>,
     },
     Downloading(download::Progress),
@@ -70,10 +71,10 @@ struct State {
     choosing: bool,
 }
 
-fn save_settings(settings: &Settings) {
+fn save_settings(window: &MainWindow, settings: &Settings) {
     if let Some(path) = settings::path() {
-        if let Err(e) = settings.save_to(&path) {
-            eprintln!("x-transcriber: could not save settings: {e}");
+        if let Err(message) = settings.save_choices_to(&path) {
+            set_status(window, message, true);
         }
     }
 }
@@ -165,8 +166,9 @@ fn worker(jobs: Receiver<Work>, events: Events) {
             }
         });
         events.send(match result {
-            Ok(segments) => Event::Transcribed {
+            Ok(pipeline::Transcript { segments, damaged }) => Event::Transcribed {
                 text: output::plain_text(&segments),
+                damaged,
                 saved: output::save(&work.source, work.output_dir.as_deref(), &segments),
             },
             Err(pipeline::Error::Cancelled) => Event::Cancelled,
@@ -252,7 +254,11 @@ fn handle(window: &MainWindow, state: &mut State, event: Event) {
             window.set_progress(1.0);
             set_status(window, "Model downloaded. It now works offline.", false);
         }
-        Event::Transcribed { text, saved } => {
+        Event::Transcribed {
+            text,
+            damaged,
+            saved,
+        } => {
             window.set_progress(1.0);
             let empty = text.is_empty();
             window.set_transcript(text.into());
@@ -266,7 +272,11 @@ fn handle(window: &MainWindow, state: &mut State, event: Event) {
                         .map(|n| n.to_string_lossy())
                         .collect();
                     let note = if empty { "No speech was found. " } else { "" };
-                    set_status(window, format!("{note}Saved {}", names.join(", ")), false);
+                    let mut status = format!("{note}Saved {}", names.join(", "));
+                    if damaged {
+                        status = format!("{status}. {}", pipeline::DAMAGED);
+                    }
+                    set_status(window, status, damaged);
                 }
                 Err(message) => set_status(window, message, true),
             }
@@ -327,8 +337,12 @@ pub fn run(file: Option<PathBuf>) -> Result<(), String> {
     // Only meaningful on Linux; an error just means a generic icon.
     let _ = slint::set_xdg_app_id(crate::APP_ID);
 
+    let (settings, problem) = match Settings::load() {
+        Ok(settings) => (settings, None),
+        Err(message) => (Settings::default(), Some(message)),
+    };
     let state = Rc::new(RefCell::new(State {
-        settings: Settings::load(),
+        settings,
         source: None,
         saved_folder: None,
         cancel: None,
@@ -358,6 +372,9 @@ pub fn run(file: Option<PathBuf>) -> Result<(), String> {
     if let Some(file) = file {
         select_source(&window, &mut state.borrow_mut(), file);
     }
+    if let Some(message) = problem {
+        set_status(&window, message, true);
+    }
 
     // Each handler gets its own handles; `weak` avoids a reference cycle.
     macro_rules! on {
@@ -384,7 +401,7 @@ pub fn run(file: Option<PathBuf>) -> Result<(), String> {
         let mut state = state.borrow_mut();
         if let Some(model) = models::CATALOGUE.get(window.get_model_index() as usize) {
             state.settings.model = model;
-            save_settings(&state.settings);
+            save_settings(&window, &state.settings);
             refresh(&window, &state);
         }
     });
@@ -393,7 +410,7 @@ pub fn run(file: Option<PathBuf>) -> Result<(), String> {
         let mut state = state.borrow_mut();
         if let Some(language) = Language::ALL.get(window.get_language_index() as usize) {
             state.settings.language = *language;
-            save_settings(&state.settings);
+            save_settings(&window, &state.settings);
         }
     });
 
@@ -428,6 +445,11 @@ pub fn run(file: Option<PathBuf>) -> Result<(), String> {
         let (Some(source), None) = (state.source.clone(), &state.cancel) else {
             return;
         };
+        // Read again: the file may have been edited while the window was open.
+        match Settings::load() {
+            Ok(stored) => state.settings.output_dir = stored.output_dir,
+            Err(message) => return set_status(&window, message, true),
+        }
         let model = state.settings.model;
         let Some(model_path) = models::find(model) else {
             refresh(&window, &state);

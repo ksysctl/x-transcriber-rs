@@ -38,6 +38,7 @@ Models from the older Python app (Faster-Whisper) use another format and cannot 
 
 Next to the source file: `NAME.txt`, `NAME-timestamps.txt` and `NAME.srt`. Existing files are never overwritten.
 To use another folder, set `output_dir` in `~/.config/x-transcriber/settings.json` (`%APPDATA%\x-transcriber\settings.json` on Windows).
+On Windows write it with forward slashes, such as `"C:/Users/me/Transcripts"`.
 
 ## Formats
 

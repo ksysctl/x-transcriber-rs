@@ -1,4 +1,4 @@
-use media::{decode, is_supported, Error, EXTENSIONS, SAMPLE_RATE};
+use media::{decode, is_supported, Audio, Error, EXTENSIONS, SAMPLE_RATE};
 use std::{
     f64::consts::PI,
     fs,
@@ -17,8 +17,18 @@ fn has_ffmpeg() -> bool {
     Command::new("ffmpeg").arg("-version").output().is_ok()
 }
 
-fn run(path: &Path) -> Result<Vec<f32>, Error> {
+fn run_audio(path: &Path) -> Result<Audio, Error> {
     decode(path, &AtomicBool::new(false))
+}
+
+fn run(path: &Path) -> Result<Vec<f32>, Error> {
+    run_audio(path).map(|audio| audio.samples)
+}
+
+/// Whether the 100 ms starting at `at` seconds are silent.
+fn silent_at(samples: &[f32], at: f64) -> bool {
+    let start = (at * f64::from(SAMPLE_RATE)) as usize;
+    samples[start..start + 1_600].iter().all(|s| s.abs() < 0.01)
 }
 
 /// A temporary file that is removed on drop.
@@ -69,8 +79,9 @@ fn every_extension_decodes() {
         }
         let path = fixture(&format!("tone.{ext}"));
         assert!(is_supported(&path));
-        let samples = run(&path).unwrap_or_else(|e| panic!("{ext}: {e}"));
-        check(ext, &samples);
+        let audio = run_audio(&path).unwrap_or_else(|e| panic!("{ext}: {e}"));
+        assert!(!audio.damaged, "{ext}");
+        check(ext, &audio.samples);
     }
 }
 
@@ -186,6 +197,51 @@ fn truncated_file_keeps_the_beginning() {
             "{name}: {}",
             samples.len()
         );
+    }
+}
+
+/// The sound starts 2 s after the picture and lasts 1.5 s.
+#[test]
+fn late_audio_keeps_its_place() {
+    for name in ["late.mp4", "late.webm"] {
+        let samples = run(&fixture(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert!(silent_at(&samples, 1.85), "{name}");
+        check(name, &samples[2 * SAMPLE_RATE as usize..]);
+    }
+}
+
+/// A 4 s recording without its second and third seconds.
+#[test]
+fn gaps_become_silence() {
+    let samples = run(&fixture("gap.mkv")).unwrap();
+    assert!(samples.len().abs_diff(64_000) < 1_500, "{}", samples.len());
+    for (at, silent) in [(0.8, false), (1.2, true), (2.8, true), (3.2, false)] {
+        assert_eq!(silent_at(&samples, at), silent, "{at}");
+    }
+}
+
+/// Programs writing a WAV to a pipe cannot fill in its length.
+#[test]
+fn wav_with_a_placeholder_length_is_not_damaged() {
+    let mut data = fs::read(fixture("tone.wav")).unwrap();
+    let at = data.windows(4).position(|w| w == b"data").unwrap() + 4;
+    data[at..at + 4].fill(0xff);
+    let audio = run_audio(&Temp::new("piped.wav", &data).0).unwrap();
+    assert!(!audio.damaged);
+    check("piped.wav", &audio.samples);
+}
+
+/// The tone lasts 4 s; the second of its nine clusters is overwritten.
+#[test]
+fn damage_in_the_middle_is_reported_and_skipped() {
+    let mut data = fs::read(fixture("clusters.mkv")).unwrap();
+    data[2_484..2_884].fill(0x55);
+    let audio = run_audio(&Temp::new("damaged-middle.mkv", &data).0).unwrap();
+    assert!(audio.damaged);
+    if has_ffmpeg() {
+        let samples = audio.samples;
+        assert!(samples.len().abs_diff(64_000) < 1_500, "{}", samples.len());
+        assert!(!silent_at(&samples, 3.5));
     }
 }
 
