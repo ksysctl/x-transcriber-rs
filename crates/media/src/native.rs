@@ -1,6 +1,6 @@
 //! Pure-Rust (plus libopus) decoding through symphonia.
 
-use crate::{mp4, resample::Resampler, Error, SAMPLE_RATE};
+use crate::{mp4, resample::Resampler, reserve, Error, SAMPLE_RATE};
 use std::{
     fs::File,
     io::{ErrorKind, Read, Seek},
@@ -120,7 +120,12 @@ fn seconds(format: &dyn FormatReader, packet: &Packet) -> Option<f64> {
     Some(track.time_base?.calc_time(packet.pts)?.as_secs_f64())
 }
 
-pub(crate) fn decode(path: &Path, cancel: &AtomicBool) -> Result<(Vec<f32>, Damage), Error> {
+/// Fails with `TooLong` before `limit` samples are exceeded.
+pub(crate) fn decode(
+    path: &Path,
+    limit: usize,
+    cancel: &AtomicBool,
+) -> Result<(Vec<f32>, Damage), Error> {
     let io = |e: std::io::Error| Error::Io(e.to_string());
     if !std::fs::metadata(path).map_err(io)?.is_file() {
         return Err(Error::Io("not a regular file".into()));
@@ -166,7 +171,8 @@ pub(crate) fn decode(path: &Path, cancel: &AtomicBool) -> Result<(Vec<f32>, Dama
     });
     if let Some(n) = frames {
         // Only an optimisation, so a failure is ignored.
-        let _ = out.try_reserve(n.min(MAX_RESERVE) as usize + SAMPLE_RATE as usize);
+        let expected = n.min(MAX_RESERVE) as usize + SAMPLE_RATE as usize;
+        let _ = reserve(&mut out, expected.min(limit), limit);
     }
 
     let mut resampler: Option<(u32, Resampler)> = None;
@@ -256,13 +262,14 @@ pub(crate) fn decode(path: &Path, cancel: &AtomicBool) -> Result<(Vec<f32>, Dama
                 old.finish(&mut out);
             }
             let silence = (gap * f64::from(SAMPLE_RATE)).round() as usize;
+            reserve(&mut out, silence, limit)?;
             out.resize(out.len() + silence, 0.0);
         }
         position += gap + mono.len() as f64 / f64::from(rate);
-        resampler
-            .get_or_insert_with(|| (rate, Resampler::new(rate)))
-            .1
-            .push(&mono, &mut out);
+        let (_, resampler) = resampler.get_or_insert_with(|| (rate, Resampler::new(rate)));
+        // Includes the tail, so `finish` needs no check of its own.
+        reserve(&mut out, resampler.upcoming(mono.len()), limit)?;
+        resampler.push(&mono, &mut out);
     }
 
     if let Some((_, last)) = resampler {

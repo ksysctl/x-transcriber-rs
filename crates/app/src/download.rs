@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use sha2::{Digest, Sha256};
+use crate::models;
 
 const STALL_LIMIT: Duration = Duration::from_secs(60);
 
@@ -63,6 +63,58 @@ fn part_path(destination: &Path) -> PathBuf {
     name.into()
 }
 
+/// Creates the partial file, or reopens the one left by an earlier try. Its name is
+/// predictable, so a link put there by someone else must not redirect the writes.
+fn open_part(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true).write(true);
+    // Open a link itself (Windows) or fail (Unix), instead of following it.
+    #[cfg(windows)]
+    {
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        std::os::windows::fs::OpenOptionsExt::custom_flags(
+            &mut options,
+            FILE_FLAG_OPEN_REPARSE_POINT,
+        );
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NOFOLLOW);
+
+    match options.clone().create_new(true).open(path) {
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+        result => return result,
+    }
+    let untrusted = || {
+        io::Error::other(format!(
+            "{} is a link or belongs to someone else. Delete it and try again",
+            path.display()
+        ))
+    };
+    if !fs::symlink_metadata(path)?.is_file() {
+        return Err(untrusted());
+    }
+    let file = options.open(path)?;
+    // Checked on the open file, which can no longer be swapped.
+    if is_trusted(&file.metadata()?) {
+        Ok(file)
+    } else {
+        Err(untrusted())
+    }
+}
+
+#[cfg(unix)]
+fn is_trusted(file: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    // SAFETY: only returns a number.
+    let user = unsafe { libc::geteuid() };
+    file.is_file() && file.nlink() == 1 && file.uid() == user
+}
+
+#[cfg(not(unix))]
+fn is_trusted(file: &fs::Metadata) -> bool {
+    file.is_file()
+}
+
 fn download_with(
     request: &Request,
     https_only: bool,
@@ -76,13 +128,7 @@ fn download_with(
     let disk = |e: io::Error| disk_error(e, folder, request.size);
     fs::create_dir_all(folder).map_err(disk)?;
     let part = part_path(request.destination);
-    let mut file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(&part)
-        .map_err(disk)?;
+    let mut file = open_part(&part).map_err(disk)?;
     match file.try_lock() {
         Ok(()) => {}
         Err(TryLockError::WouldBlock) => {
@@ -102,23 +148,9 @@ fn download_with(
     }
 
     progress(Progress::Verifying);
-    file.seek(SeekFrom::Start(0)).map_err(disk)?;
-    let mut hasher = Sha256::new();
-    let mut buffer = vec![0; 1 << 20];
-    loop {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(Error::Cancelled);
-        }
-        match file.read(&mut buffer).map_err(disk)? {
-            0 => break,
-            n => hasher.update(&buffer[..n]),
-        }
-    }
-    let digest: String = hasher
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let digest = models::sha256(&mut file, cancel)
+        .map_err(disk)?
+        .ok_or(Error::Cancelled)?;
     if digest != request.sha256 {
         drop(file);
         let _ = fs::remove_file(&part);
@@ -261,6 +293,7 @@ fn disk_error(error: io::Error, folder: &Path, size: u64) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sha2::{Digest, Sha256};
     use std::{
         io::{BufRead, BufReader},
         net::TcpListener,
@@ -399,6 +432,33 @@ mod tests {
             .unwrap();
         assert_eq!(ranges.recv().unwrap().as_deref(), Some("bytes=10-"));
         assert_eq!(fs::read(&case.destination).unwrap(), BODY);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_are_never_written_through() {
+        let case = Case::new("dl-links");
+        let part = part_path(&case.destination);
+        fs::create_dir_all(part.parent().unwrap()).unwrap();
+        let target = case.folder.join("target");
+        fs::write(&target, "precious").unwrap();
+        let refused = || {
+            // Nothing listens there: the file is refused before connecting.
+            let result = case.run("http://127.0.0.1:1/x", "", &AtomicBool::new(false));
+            assert!(matches!(&result, Err(Error::Failed(m)) if m.contains("is a link")));
+        };
+
+        std::os::unix::fs::symlink(&target, &part).unwrap();
+        refused();
+        fs::remove_file(&part).unwrap();
+        fs::hard_link(&target, &part).unwrap();
+        refused();
+        fs::remove_file(&part).unwrap();
+        let missing = case.folder.join("missing");
+        std::os::unix::fs::symlink(&missing, &part).unwrap();
+        refused();
+        assert!(!missing.exists());
+        assert_eq!(fs::read(&target).unwrap(), b"precious");
     }
 
     #[test]

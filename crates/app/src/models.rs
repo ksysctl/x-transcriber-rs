@@ -1,8 +1,14 @@
 //! The fixed list of speech models and where to find them on disk.
 
-use std::path::{Path, PathBuf};
+use std::{
+    fs::File,
+    io::{self, Read, Seek},
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 use engine::ModelKind;
+use sha2::{Digest, Sha256};
 
 /// Host named to the user before anything is downloaded.
 pub const DOWNLOAD_HOST: &str = "huggingface.co";
@@ -117,7 +123,8 @@ fn dirs_for(
     dirs
 }
 
-/// A model counts as present only when it has exactly the expected size.
+/// A model counts as present only when it has exactly the expected size. Its contents
+/// are checked by `open_verified` before use.
 pub fn find_in(model: &Model, dirs: &[PathBuf]) -> Option<PathBuf> {
     dirs.iter()
         .map(|d| d.join(model.file_name))
@@ -126,6 +133,46 @@ pub fn find_in(model: &Model, dirs: &[PathBuf]) -> Option<PathBuf> {
 
 pub fn find(model: &Model) -> Option<PathBuf> {
     find_in(model, &search_dirs())
+}
+
+/// Lowercase hex SHA-256 of the whole file, or `None` if cancelled.
+pub fn sha256(file: &mut File, cancel: &AtomicBool) -> io::Result<Option<String>> {
+    file.rewind()?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0; 1 << 20];
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
+        match file.read(&mut buffer)? {
+            0 => break,
+            n => hasher.update(&buffer[..n]),
+        }
+    }
+    let digest = hasher.finalize();
+    Ok(Some(digest.iter().map(|b| format!("{b:02x}")).collect()))
+}
+
+/// Opens a model for the engine, wherever it came from, after checking that it is the
+/// one in the catalogue. Returns the handle that was checked, ready to be read.
+pub fn open_verified(
+    model: &Model,
+    path: &Path,
+    cancel: &AtomicBool,
+) -> Result<File, engine::Error> {
+    let load = |e: io::Error| engine::Error::Load(e.to_string());
+    let mut file = File::open(path).map_err(load)?;
+    let digest = sha256(&mut file, cancel)
+        .map_err(load)?
+        .ok_or(engine::Error::Cancelled)?;
+    if digest != model.sha256 {
+        return Err(engine::Error::Load(format!(
+            "{} is damaged or was modified (checksum mismatch). Delete it and download it again",
+            path.display()
+        )));
+    }
+    file.rewind().map_err(load)?;
+    Ok(file)
 }
 
 #[cfg(test)]
@@ -150,6 +197,49 @@ mod tests {
                 .all(|o| o.id != m.id && o.file_name != m.file_name));
             assert_eq!(by_id(m.id), Some(m));
         }
+    }
+
+    #[test]
+    fn modified_models_are_refused() {
+        let folder = crate::output::tests::temp_dir("verify");
+        let path = folder.join("m.bin");
+        // A valid header: the ggml magic and the size of a Whisper vocabulary.
+        let mut data = b"lmgg\x99\xca\x00\x00 the rest of the model".to_vec();
+        std::fs::write(&path, &data).unwrap();
+        let cancel = AtomicBool::new(false);
+        let digest = sha256(&mut File::open(&path).unwrap(), &cancel).unwrap();
+        let model = Model {
+            id: "t",
+            name: "t",
+            description: "",
+            file_name: "m.bin",
+            url: "",
+            size: data.len() as u64,
+            sha256: digest.unwrap().leak(),
+            kind: ModelKind::Whisper,
+        };
+        let mut read = Vec::new();
+        let mut file = open_verified(&model, &path, &cancel).unwrap();
+        file.read_to_end(&mut read).unwrap();
+        assert_eq!(read, data);
+
+        *data.last_mut().unwrap() ^= 1;
+        std::fs::write(&path, &data).unwrap();
+        // Lookup only sees the size, as for a file that the user copied by hand.
+        assert_eq!(
+            find_in(&model, std::slice::from_ref(&folder)).as_ref(),
+            Some(&path)
+        );
+        let load = |cancel| {
+            use crate::pipeline::{Backend, Real};
+            Real.load(&model, &path, cancel).map(drop)
+        };
+        match load(&cancel) {
+            Err(engine::Error::Load(m)) => assert!(m.contains("checksum"), "{m}"),
+            other => panic!("unexpected {other:?}"),
+        }
+        assert_eq!(load(&AtomicBool::new(true)), Err(engine::Error::Cancelled));
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

@@ -2,12 +2,14 @@
 
 use std::{
     ffi::OsStr,
-    fs::{self, OpenOptions},
+    fs::{self, File, OpenOptions},
     io::{self, Write},
     path::{Path, PathBuf},
 };
 
 use engine::Segment;
+
+use crate::local;
 
 fn lines(segments: &[Segment]) -> impl Iterator<Item = (&Segment, &str)> {
     segments
@@ -70,6 +72,7 @@ pub fn save(
             Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
             _ => PathBuf::from("."),
         });
+    local::check(&folder)?;
     let stem = source.file_stem().unwrap_or(OsStr::new("transcript"));
     let mut written: Vec<PathBuf> = Vec::new();
     let outputs = [
@@ -113,6 +116,16 @@ pub fn save(
     }
 }
 
+/// Creates a file that only its owner can read. On Windows it inherits the access
+/// rules of its folder, so it is as private as the folder is.
+fn create_private(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path)
+}
+
 /// `base.ext`, else `base-1.ext` and so on. `create_new` makes the check race free.
 fn write_new(folder: &Path, base: &OsStr, extension: &str, contents: &str) -> io::Result<PathBuf> {
     for counter in 0..10_000 {
@@ -122,7 +135,7 @@ fn write_new(folder: &Path, base: &OsStr, extension: &str, contents: &str) -> io
         }
         name.push(format!(".{extension}"));
         let path = folder.join(name);
-        match OpenOptions::new().write(true).create_new(true).open(&path) {
+        match create_private(&path) {
             Ok(mut file) => {
                 if let Err(e) = file.write_all(contents.as_bytes()) {
                     drop(file);
@@ -216,6 +229,25 @@ pub mod tests {
         let other = folder.join("new").join("dir");
         let files = save(&source, Some(&other), &sample()).unwrap();
         assert!(files.iter().all(|f| f.parent() == Some(&other)));
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn transcripts_are_private_under_a_permissive_umask() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = temp_dir("private");
+        // SAFETY: only changes the default permissions of files created meanwhile.
+        let old = unsafe { libc::umask(0) };
+        let files = save(&folder.join("a.wav"), None, &sample());
+        // SAFETY: as above.
+        unsafe { libc::umask(old) };
+        let files = files.unwrap();
+        assert_eq!(files.len(), 3);
+        for file in files {
+            let mode = fs::metadata(&file).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600, "{}", file.display());
+        }
         fs::remove_dir_all(folder).unwrap();
     }
 

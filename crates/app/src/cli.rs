@@ -2,14 +2,13 @@
 
 use std::{
     io::{IsTerminal, Write},
-    path::Path,
     process::ExitCode,
     sync::atomic::AtomicBool,
 };
 
 use crate::{
     args::CliOptions,
-    models, output,
+    local, models, output,
     pipeline::{Error, Job, Real, Runner, Stage, DAMAGED},
     settings::Settings,
 };
@@ -41,6 +40,14 @@ pub fn run(options: &CliOptions) -> ExitCode {
         }
         return ExitCode::FAILURE;
     };
+    let folder = settings.output_folder();
+    // Before the work, not after it.
+    if let (Some(folder), false) = (&folder, options.stdout) {
+        if let Err(message) = local::check(folder) {
+            eprintln!("x-transcriber: output_dir: {message}");
+            return ExitCode::FAILURE;
+        }
+    }
 
     let mut runner = Runner::new(Real);
     let cancel = AtomicBool::new(false);
@@ -81,8 +88,7 @@ pub fn run(options: &CliOptions) -> ExitCode {
                     writeln!(std::io::stdout(), "{}", output::plain_text(&segments))
                         .map_err(|e| format!("could not write: {e}"))
                 } else {
-                    let folder = settings.output_folder();
-                    let files = output::save(source, folder.as_deref().map(Path::new), &segments)?;
+                    let files = output::save(source, folder.as_deref(), &segments)?;
                     for file in files {
                         eprintln!("Saved {}", file.display());
                     }

@@ -7,11 +7,13 @@ One executable per system: no Python, no installer, no account.
 
 Audio and transcripts never leave the computer. The app uses the network only when you press **Download** to fetch a model, and the button says how large it is and where it comes from. There is no telemetry and no update check.
 
+Windows itself uses the network to open files on other computers, so paths such as `\\server\share` are refused for both recordings and transcripts. The app cannot recognise every case: mapped drives, mounted shares, links to them, and folders that OneDrive, Dropbox and similar programs sync look like local ones. If a recording is confidential, keep it and `output_dir` out of those.
+
 For fully offline use, put the model files in a folder named `models` beside the executable.
 
 ## Build
 
-Needs `git`, `curl`, `gcc`/`g++` and `python3-venv` on Linux. Everything else is installed into `.tools/` inside this folder, without sudo.
+Needs `git`, `curl`, `gcc`/`g++` and `python3-venv` on x86-64 Linux. Everything else is installed into `.tools/` inside this folder, without sudo. Those tools have fixed versions, and the setup stops if a download does not match its expected hash.
 
 ```bash
 git clone --recurse-submodules <this repository>
@@ -47,12 +49,13 @@ cargo run -p x-transcriber
 | Whisper large-v3-turbo | `ggml-large-v3-turbo-q5_0.bin` | 574 MB | More languages, much slower |
 | Small | `ggml-base-q5_1.bin` | 60 MB | For little memory; much less accurate |
 
-Downloads are checked against a pinned SHA-256. They are stored in `~/.local/share/x-transcriber/models` or `%LOCALAPPDATA%\x-transcriber\models`.
+Every model is checked against a pinned SHA-256 after downloading and each time it is loaded, also if you copied it by hand. They are stored in `~/.local/share/x-transcriber/models` or `%LOCALAPPDATA%\x-transcriber\models`.
 Models from the older Python app (Faster-Whisper) use another format and cannot be reused.
 
 ## Output
 
 Next to the source file: `NAME.txt`, `NAME-timestamps.txt` and `NAME.srt`. Existing files are never overwritten.
+On Linux only your user can read them. On Windows they get the permissions of the folder, so do not save them in a folder shared with other people.
 To use another folder, set `output_dir` in `~/.config/x-transcriber/settings.json` (`%APPDATA%\x-transcriber\settings.json` on Windows).
 On Windows write it with forward slashes, such as `"C:/Users/me/Transcripts"`.
 
@@ -60,6 +63,7 @@ On Windows write it with forward slashes, such as `"C:/Users/me/Transcripts"`.
 
 aac, flac, m4a, mp3, oga, ogg, opus, wav, wma, mp4, mkv, mov, webm.
 WMA, AC-3, surround (more than two channels) AAC/Opus and some HE-AAC files need [FFmpeg](https://ffmpeg.org) installed.
+A recording can last up to 6 hours, which limits the memory used; split longer ones.
 
 ## Command line
 

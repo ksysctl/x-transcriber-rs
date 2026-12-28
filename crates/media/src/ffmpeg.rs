@@ -1,6 +1,6 @@
 //! Fallback to an `ffmpeg` executable for what symphonia cannot decode.
 
-use crate::Error;
+use crate::{reserve, Error};
 use std::{
     ffi::OsString,
     io::{ErrorKind, Read},
@@ -32,6 +32,7 @@ impl Drop for Reaped {
 pub(crate) fn decode(
     program: &str,
     path: &Path,
+    limit: usize,
     cancel: &AtomicBool,
 ) -> Option<Result<Vec<f32>, Error>> {
     // The `file:` prefix stops names such as "-x" or "concat:a|b" from being read as
@@ -74,13 +75,13 @@ pub(crate) fn decode(
         command.creation_flags(CREATE_NO_WINDOW);
     }
     match command.spawn() {
-        Ok(child) => Some(read(Reaped(child), cancel)),
+        Ok(child) => Some(read(Reaped(child), limit, cancel)),
         Err(e) if e.kind() == ErrorKind::NotFound => None,
         Err(e) => Some(Err(Error::Io(format!("could not start FFmpeg: {e}")))),
     }
 }
 
-fn read(mut child: Reaped, cancel: &AtomicBool) -> Result<Vec<f32>, Error> {
+fn read(mut child: Reaped, limit: usize, cancel: &AtomicBool) -> Result<Vec<f32>, Error> {
     let (Some(mut stdout), Some(mut stderr)) = (child.0.stdout.take(), child.0.stderr.take())
     else {
         return Err(Error::Io("FFmpeg has no output pipes".into()));
@@ -124,6 +125,7 @@ fn read(mut child: Reaped, cancel: &AtomicBool) -> Result<Vec<f32>, Error> {
             Ok(Ok(chunk)) => {
                 pending.extend_from_slice(&chunk);
                 let whole = pending.len() / 4 * 4;
+                reserve(&mut out, whole / 4, limit)?;
                 out.extend(pending[..whole].as_chunks::<4>().0.iter().map(|b| {
                     let s = f32::from_le_bytes(*b);
                     if s.is_finite() {
@@ -165,4 +167,22 @@ fn read(mut child: Reaped, cancel: &AtomicBool) -> Result<Vec<f32>, Error> {
         return Err(Error::NoAudio);
     }
     Ok(out)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// A program that would never stop by itself.
+    #[test]
+    fn endless_output_is_cut_off() {
+        let child = Command::new("cat")
+            .arg("/dev/zero")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let result = read(Reaped(child), 100_000, &AtomicBool::new(false));
+        assert_eq!(result, Err(Error::TooLong));
+    }
 }

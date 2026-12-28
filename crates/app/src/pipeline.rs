@@ -5,9 +5,13 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
-use engine::{ModelKind, Options, Segment};
+use engine::{Options, Segment};
 
-use crate::{models::Model, settings::Language};
+use crate::{
+    local,
+    models::{self, Model},
+    settings::Language,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Stage {
@@ -54,7 +58,12 @@ impl From<engine::Error> for Error {
 pub trait Backend {
     type Engine;
     fn decode(&self, path: &Path, cancel: &AtomicBool) -> Result<media::Audio, media::Error>;
-    fn load(&self, model: &Path, kind: ModelKind) -> Result<Self::Engine, engine::Error>;
+    fn load(
+        &self,
+        model: &Model,
+        path: &Path,
+        cancel: &AtomicBool,
+    ) -> Result<Self::Engine, engine::Error>;
     fn transcribe(
         &self,
         engine: &mut Self::Engine,
@@ -74,8 +83,13 @@ impl Backend for Real {
         media::decode(path, cancel)
     }
 
-    fn load(&self, model: &Path, kind: ModelKind) -> Result<Self::Engine, engine::Error> {
-        engine::Engine::load(model, kind)
+    fn load(
+        &self,
+        model: &Model,
+        path: &Path,
+        cancel: &AtomicBool,
+    ) -> Result<Self::Engine, engine::Error> {
+        engine::Engine::load(models::open_verified(model, path, cancel)?, model.kind)
     }
 
     fn transcribe(
@@ -102,6 +116,7 @@ pub fn threads() -> usize {
 }
 
 pub fn check_source(source: &Path) -> Result<(), Error> {
+    local::check(source).map_err(Error::Failed)?;
     if !source.is_file() {
         return Err(Error::Failed(format!("No such file: {}", source.display())));
     }
@@ -151,7 +166,7 @@ impl<B: Backend> Runner<B> {
             other => {
                 drop(other); // free the old model before loading the next one
                 stage(Stage::Loading);
-                self.backend.load(job.model_path, job.model.kind)?
+                self.backend.load(job.model, job.model_path, cancel)?
             }
         };
         let options = Options {
@@ -187,7 +202,7 @@ impl<B: Backend> Runner<B> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{models, output::tests::temp_dir};
+    use crate::output::tests::temp_dir;
     use std::cell::{Cell, RefCell};
 
     #[derive(Default)]
@@ -205,7 +220,7 @@ mod tests {
                 damaged: true,
             })
         }
-        fn load(&self, _: &Path, _: ModelKind) -> Result<(), engine::Error> {
+        fn load(&self, _: &Model, _: &Path, _: &AtomicBool) -> Result<(), engine::Error> {
             self.loads.set(self.loads.get() + 1);
             Ok(())
         }

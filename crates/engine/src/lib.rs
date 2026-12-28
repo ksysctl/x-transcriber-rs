@@ -8,7 +8,6 @@ use std::{
     fmt,
     fs::File,
     io::{BufReader, Read, Seek},
-    path::Path,
     ptr::{self, NonNull},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -183,7 +182,9 @@ fn run_error(code: c_int, cancel: &AtomicBool) -> Result<(), Error> {
 }
 
 impl Engine {
-    pub fn load(model: &Path, kind: ModelKind) -> Result<Self, Error> {
+    /// Takes an open file, so that the caller can verify it and be sure that the same
+    /// file is loaded. The native parser is not hardened against crafted models.
+    pub fn load(model: File, kind: ModelKind) -> Result<Self, Error> {
         // Must stay ahead of any C++ call: the libraries are compiled for AVX2.
         if !cpu_supported() {
             return Err(Error::UnsupportedCpu);
@@ -192,8 +193,7 @@ impl Engine {
         // SAFETY: only installs no-op log callbacks.
         SILENCE.call_once(|| unsafe { ffi::xt_silence_logs() });
 
-        let file = File::open(model).map_err(|e| Error::Load(e.to_string()))?;
-        let mut file = BufReader::with_capacity(1 << 20, file);
+        let mut file = BufReader::with_capacity(1 << 20, model);
         check_header(&mut file, kind)?;
         let mut source = Source { file, eof: false };
         let user = ptr::from_mut(&mut source).cast::<c_void>();
