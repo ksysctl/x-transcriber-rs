@@ -155,14 +155,26 @@ fn fetch(
         if from > 0 {
             call = call.header("Range", format!("bytes={from}-"));
         }
-        call.call()
+        // Connecting can take a minute, so it runs on a second thread to notice Cancel.
+        let (sender, answer) = mpsc::channel();
+        thread::spawn(move || sender.send(call.call()));
+        loop {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(Error::Cancelled);
+            }
+            match answer.recv_timeout(Duration::from_millis(100)) {
+                Ok(result) => return Ok(result),
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(e) => return Err(failed(e)),
+            }
+        }
     };
 
     progress(Progress::Bytes(have));
-    let response = match get(have) {
+    let response = match get(have)? {
         Err(ureq::Error::StatusCode(416)) if have > 0 => {
             have = 0;
-            get(0)
+            get(0)?
         }
         other => other,
     }
@@ -270,6 +282,8 @@ mod tests {
         IgnoresRange,
         /// Sends a few bytes and then waits.
         Stalls,
+        /// Accepts the request and never answers.
+        Silent,
     }
 
     /// Serves one request and reports the Range header it received.
@@ -300,6 +314,10 @@ mod tests {
                 _ => 0,
             };
             seen.send(range).unwrap();
+            if matches!(mode, Server::Silent) {
+                thread::sleep(Duration::from_secs(5));
+                return;
+            }
             let status = if from > 0 {
                 format!(
                     "206 Partial Content\r\nContent-Range: bytes {from}-{}/{}",
@@ -427,6 +445,21 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(4));
         assert!(!case.destination.exists());
         assert!(part_path(&case.destination).exists());
+    }
+
+    #[test]
+    fn cancel_works_while_waiting_for_an_answer() {
+        let case = Case::new("dl-silent");
+        let (url, _ranges) = serve(Server::Silent);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let flag = cancel.clone();
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(500));
+            flag.store(true, Ordering::Relaxed);
+        });
+        let started = Instant::now();
+        assert_eq!(case.run(&url, &hash(BODY), &cancel), Err(Error::Cancelled));
+        assert!(started.elapsed() < Duration::from_secs(4));
     }
 
     #[test]
