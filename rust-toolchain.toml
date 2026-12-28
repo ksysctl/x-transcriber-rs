@@ -1,0 +1,6 @@
+# Every cargo command in this folder uses exactly this version.
+[toolchain]
+channel = "1.101.0"
+profile = "minimal"
+components = ["clippy", "rustfmt"]
+targets = ["x86_64-pc-windows-gnu"]
