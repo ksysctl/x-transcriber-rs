@@ -105,25 +105,50 @@ fn decode_with(
                 }),
             }
         }
-        // FFmpeg can often find the audio after a damaged place.
-        Ok((samples, Damage::Stopped)) => {
-            let left = limit - samples.len();
-            match ffmpeg::decode(ffmpeg, path, left, cancel) {
-                Some(Err(Error::Cancelled)) => Err(Error::Cancelled),
-                Some(Ok(more)) if more.len() > samples.len() => Ok(Audio {
-                    samples: more,
-                    damaged: true,
-                }),
-                _ => Ok(Audio {
-                    samples,
-                    damaged: true,
-                }),
-            }
-        }
+        Ok((samples, Damage::Stopped)) => recover(
+            samples,
+            limit,
+            |limit| ffmpeg::decode(ffmpeg, path, limit, cancel),
+            || native::decode(path, limit, cancel).map(|(samples, _)| samples),
+        )
+        .map(|samples| Audio {
+            samples,
+            damaged: true,
+        }),
         result => result.map(|(samples, damage)| Audio {
             samples,
             damaged: damage != Damage::None,
         }),
+    }
+}
+
+/// Releases what `samples` does not use. Returns how many more fit within `limit`.
+fn room_beside(samples: &mut Vec<f32>, limit: usize) -> usize {
+    samples.shrink_to_fit();
+    limit.saturating_sub(samples.capacity())
+}
+
+/// FFmpeg can often find the audio after the damaged place where `samples` ends. Gives
+/// the longer of the two results. `ffmpeg` takes its limit; `native` decodes again.
+fn recover(
+    mut samples: Vec<f32>,
+    limit: usize,
+    ffmpeg: impl Fn(usize) -> Option<Result<Vec<f32>, Error>>,
+    native: impl Fn() -> Result<Vec<f32>, Error>,
+) -> Result<Vec<f32>, Error> {
+    let kept = samples.len();
+    match ffmpeg(room_beside(&mut samples, limit)) {
+        Some(Ok(more)) if more.len() > kept => return Ok(more),
+        Some(Err(Error::Cancelled)) => return Err(Error::Cancelled),
+        Some(Err(Error::TooLong | Error::NoMemory)) => {}
+        _ => return Ok(samples),
+    }
+    // Both do not fit, which says nothing about the recording: try with all the room.
+    drop(samples);
+    match ffmpeg(limit) {
+        Some(Ok(more)) if more.len() > kept => Ok(more),
+        Some(Err(e @ (Error::Cancelled | Error::TooLong | Error::NoMemory))) => Err(e),
+        _ => native(),
     }
 }
 
@@ -186,11 +211,54 @@ mod tests {
         let kept = count("no-such-ffmpeg-program", MAX_SAMPLES).unwrap();
         let recovered = count("ffmpeg", MAX_SAMPLES).unwrap();
         let shared = count("ffmpeg", kept + recovered);
-        let short = count("ffmpeg", kept + recovered - 1);
+        // Only one of them fits, and then not even that.
+        let alone = count("ffmpeg", recovered);
+        let too_long = count("ffmpeg", recovered - 1);
         let _ = std::fs::remove_file(&path);
         assert!(recovered > kept);
         assert_eq!(shared, Ok(recovered));
-        assert_eq!(short, Ok(kept));
+        assert_eq!(alone, Ok(recovered));
+        assert_eq!(too_long, Err(Error::TooLong));
+    }
+
+    #[test]
+    fn unused_capacity_counts_towards_the_limit() {
+        // As when the container announces far more audio than can be read.
+        let mut samples = Vec::with_capacity(4_000);
+        samples.resize(1_000, 0.0);
+        let room = room_beside(&mut samples, 10_000);
+        assert!(room > 6_000, "{room}");
+        let mut more = Vec::new();
+        while reserve(&mut more, 100, room).is_ok() {
+            more.resize(more.len() + 100, 0.0f32);
+        }
+        assert!(samples.capacity() + more.capacity() <= 10_000);
+    }
+
+    #[test]
+    fn recovery_reports_why_it_stopped() {
+        // 40 samples were kept of at most 100, so FFmpeg first gets room for 60.
+        let run = |shared: Result<usize, Error>, alone: Result<usize, Error>| {
+            let ffmpeg = |limit| {
+                let result = if limit == 100 { &alone } else { &shared };
+                Some(result.clone().map(|n| vec![0.0; n]))
+            };
+            recover(vec![0.0; 40], 100, ffmpeg, || Ok(vec![0.0; 40])).map(|s| s.len())
+        };
+        let unused = || Err(Error::Io("must not be tried".into()));
+        let failed = || Err(Error::Unsupported("x".into()));
+        assert_eq!(run(Ok(50), unused()), Ok(50));
+        assert_eq!(run(Ok(30), unused()), Ok(40));
+        assert_eq!(run(failed(), unused()), Ok(40));
+        assert_eq!(run(Err(Error::Cancelled), unused()), Err(Error::Cancelled));
+        for full in [Error::TooLong, Error::NoMemory] {
+            assert_eq!(run(Err(full.clone()), Ok(90)), Ok(90));
+            assert_eq!(run(Err(full.clone()), Ok(30)), Ok(40));
+            assert_eq!(run(Err(full.clone()), failed()), Ok(40));
+            for error in [Error::TooLong, Error::NoMemory, Error::Cancelled] {
+                assert_eq!(run(Err(full.clone()), Err(error.clone())), Err(error));
+            }
+        }
     }
 
     #[test]
