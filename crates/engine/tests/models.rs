@@ -1,5 +1,6 @@
 //! End-to-end checks against real models. Skipped when the models are absent.
 use std::{
+    fs::File,
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -85,7 +86,7 @@ fn words(segments: &[Segment]) -> String {
 fn run(name: &str, kind: ModelKind) {
     let _guard = HEAVY.lock().unwrap_or_else(PoisonError::into_inner);
     let Some(path) = model(name) else { return };
-    let mut engine = Engine::load(&path, kind).expect("load");
+    let mut engine = Engine::load(File::open(path).unwrap(), kind).expect("load");
     let pcm = jfk();
     let cancel = AtomicBool::new(false);
 
@@ -155,19 +156,18 @@ fn loads_from_a_non_ascii_path() {
     std::os::unix::fs::symlink(path.canonicalize().unwrap(), &link).unwrap();
     #[cfg(not(unix))]
     std::fs::copy(&path, &link).unwrap();
-    let loaded = Engine::load(&link, ModelKind::Parakeet).map(drop);
+    let loaded = Engine::load(File::open(&link).unwrap(), ModelKind::Parakeet).map(drop);
     std::fs::remove_dir_all(&dir).unwrap();
     assert_eq!(loaded, Ok(()));
 }
 
 #[test]
 fn bad_model_files_are_errors() {
-    let missing = Engine::load(&root().join("models/nope.bin"), ModelKind::Whisper);
-    assert!(matches!(missing, Err(Error::Load(_))));
-    let not_a_model = Engine::load(&root().join("Cargo.toml"), ModelKind::Parakeet);
+    let text = File::open(root().join("Cargo.toml")).unwrap();
+    let not_a_model = Engine::load(text, ModelKind::Parakeet);
     assert!(matches!(not_a_model, Err(Error::Load(_))));
     if let Some(path) = model(WHISPER) {
-        let wrong_kind = Engine::load(&path, ModelKind::Parakeet);
+        let wrong_kind = Engine::load(File::open(path).unwrap(), ModelKind::Parakeet);
         assert!(matches!(wrong_kind, Err(Error::Load(_))));
     }
 }

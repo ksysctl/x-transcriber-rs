@@ -1,5 +1,5 @@
 //! Manual check: `transcribe <parakeet|whisper> <model> <16 kHz mono PCM16 wav>`.
-use std::{path::Path, sync::atomic::AtomicBool, time::Instant};
+use std::{fs::File, sync::atomic::AtomicBool, time::Instant};
 
 use engine::{Engine, ModelKind, Options};
 
@@ -29,7 +29,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     let started = Instant::now();
-    let mut engine = Engine::load(Path::new(model), kind)?;
+    let mut engine = Engine::load(File::open(model)?, kind)?;
     let loaded = started.elapsed();
     let options = Options {
         language: None,

@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use sha2::{Digest, Sha256};
+use crate::models;
 
 const STALL_LIMIT: Duration = Duration::from_secs(60);
 
@@ -102,23 +102,9 @@ fn download_with(
     }
 
     progress(Progress::Verifying);
-    file.seek(SeekFrom::Start(0)).map_err(disk)?;
-    let mut hasher = Sha256::new();
-    let mut buffer = vec![0; 1 << 20];
-    loop {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(Error::Cancelled);
-        }
-        match file.read(&mut buffer).map_err(disk)? {
-            0 => break,
-            n => hasher.update(&buffer[..n]),
-        }
-    }
-    let digest: String = hasher
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let digest = models::sha256(&mut file, cancel)
+        .map_err(disk)?
+        .ok_or(Error::Cancelled)?;
     if digest != request.sha256 {
         drop(file);
         let _ = fs::remove_file(&part);
@@ -261,6 +247,7 @@ fn disk_error(error: io::Error, folder: &Path, size: u64) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sha2::{Digest, Sha256};
     use std::{
         io::{BufRead, BufReader},
         net::TcpListener,

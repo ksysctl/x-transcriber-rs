@@ -47,7 +47,7 @@ cargo run -p x-transcriber
 | Whisper large-v3-turbo | `ggml-large-v3-turbo-q5_0.bin` | 574 MB | More languages, much slower |
 | Small | `ggml-base-q5_1.bin` | 60 MB | For little memory; much less accurate |
 
-Downloads are checked against a pinned SHA-256. They are stored in `~/.local/share/x-transcriber/models` or `%LOCALAPPDATA%\x-transcriber\models`.
+Every model is checked against a pinned SHA-256 after downloading and each time it is loaded, also if you copied it by hand. They are stored in `~/.local/share/x-transcriber/models` or `%LOCALAPPDATA%\x-transcriber\models`.
 Models from the older Python app (Faster-Whisper) use another format and cannot be reused.
 
 ## Output
