@@ -95,7 +95,7 @@ fn open_part(path: &Path) -> io::Result<File> {
     }
     let file = options.open(path)?;
     // Checked on the open file, which can no longer be swapped.
-    if is_trusted(&file.metadata()?) {
+    if is_trusted(&file)? {
         Ok(file)
     } else {
         Err(untrusted())
@@ -103,16 +103,18 @@ fn open_part(path: &Path) -> io::Result<File> {
 }
 
 #[cfg(unix)]
-fn is_trusted(file: &fs::Metadata) -> bool {
+fn is_trusted(file: &File) -> io::Result<bool> {
     use std::os::unix::fs::MetadataExt;
     // SAFETY: only returns a number.
     let user = unsafe { libc::geteuid() };
-    file.is_file() && file.nlink() == 1 && file.uid() == user
+    let file = file.metadata()?;
+    Ok(file.is_file() && file.nlink() == 1 && file.uid() == user)
 }
 
-#[cfg(not(unix))]
-fn is_trusted(file: &fs::Metadata) -> bool {
-    file.is_file()
+#[cfg(windows)]
+fn is_trusted(file: &File) -> io::Result<bool> {
+    use crate::win;
+    Ok(file.metadata()?.is_file() && win::has_one_name(file)? && win::is_ours(file)?)
 }
 
 fn download_with(
@@ -434,31 +436,46 @@ mod tests {
         assert_eq!(fs::read(&case.destination).unwrap(), BODY);
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn links_are_never_written_through() {
-        let case = Case::new("dl-links");
+    /// Tries to download over a link made by `link(target, part)`.
+    fn refuses_link(name: &str, link: impl Fn(&Path, &Path) -> io::Result<()>) {
+        let case = Case::new(name);
         let part = part_path(&case.destination);
         fs::create_dir_all(part.parent().unwrap()).unwrap();
         let target = case.folder.join("target");
         fs::write(&target, "precious").unwrap();
-        let refused = || {
-            // Nothing listens there: the file is refused before connecting.
-            let result = case.run("http://127.0.0.1:1/x", "", &AtomicBool::new(false));
-            assert!(matches!(&result, Err(Error::Failed(m)) if m.contains("is a link")));
-        };
-
-        std::os::unix::fs::symlink(&target, &part).unwrap();
-        refused();
-        fs::remove_file(&part).unwrap();
-        fs::hard_link(&target, &part).unwrap();
-        refused();
-        fs::remove_file(&part).unwrap();
-        let missing = case.folder.join("missing");
-        std::os::unix::fs::symlink(&missing, &part).unwrap();
-        refused();
-        assert!(!missing.exists());
+        match link(&target, &part) {
+            // Windows only lets administrators and developers create symbolic links.
+            Err(e) if cfg!(windows) && e.raw_os_error() == Some(1314) => {
+                eprintln!("not tested: {e}");
+                return;
+            }
+            result => result.unwrap(),
+        }
+        // Nothing listens there: the file is refused before connecting.
+        let result = case.run("http://127.0.0.1:1/x", "", &AtomicBool::new(false));
+        assert!(
+            matches!(&result, Err(Error::Failed(m)) if m.contains("is a link")),
+            "{result:?}"
+        );
         assert_eq!(fs::read(&target).unwrap(), b"precious");
+        assert!(!case.folder.join("missing").exists());
+    }
+
+    #[test]
+    fn hard_links_are_never_written_through() {
+        refuses_link("dl-hard-link", |target, part| fs::hard_link(target, part));
+    }
+
+    #[test]
+    fn symbolic_links_are_never_written_through() {
+        #[cfg(unix)]
+        use std::os::unix::fs::symlink;
+        #[cfg(windows)]
+        use std::os::windows::fs::symlink_file as symlink;
+        refuses_link("dl-link", |target, part| symlink(target, part));
+        refuses_link("dl-dangling-link", |target, part| {
+            symlink(target.with_file_name("missing"), part)
+        });
     }
 
     #[test]

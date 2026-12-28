@@ -2,7 +2,7 @@
 
 use std::{
     ffi::OsStr,
-    fs::{self, File, OpenOptions},
+    fs,
     io::{self, Write},
     path::{Path, PathBuf},
 };
@@ -116,15 +116,15 @@ pub fn save(
     }
 }
 
-/// Creates a file that only its owner can read. On Windows it inherits the access
-/// rules of its folder, so it is as private as the folder is.
-fn create_private(path: &Path) -> io::Result<File> {
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options.open(path)
+/// Creates a file that other users of the computer cannot read, whatever its folder says.
+#[cfg(unix)]
+fn create_private(path: &Path) -> io::Result<fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true).mode(0o600).open(path)
 }
+#[cfg(windows)]
+use crate::win::create_private;
 
 /// `base.ext`, else `base-1.ext` and so on. `create_new` makes the check race free.
 fn write_new(folder: &Path, base: &OsStr, extension: &str, contents: &str) -> io::Result<PathBuf> {
@@ -248,6 +248,44 @@ pub mod tests {
             let mode = fs::metadata(&file).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o600, "{}", file.display());
         }
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn transcripts_are_private_in_a_shared_folder() {
+        let folder = temp_dir("private");
+        let everyone = std::process::Command::new("icacls")
+            .arg(&folder)
+            .args(["/grant", "*S-1-1-0:(OI)(CI)F"])
+            .output()
+            .unwrap();
+        assert!(everyone.status.success(), "{everyone:?}");
+        // What any other program would create there.
+        let shared = fs::File::create(folder.join("shared.txt")).unwrap();
+        let (found, _) = crate::win::tests::who_has_access(&shared);
+        assert!(found.iter().any(|name| name == "WD"), "{found:?}");
+        drop(shared);
+
+        let files = save(&folder.join("a.wav"), None, &sample()).unwrap();
+        assert_eq!(files.len(), 3);
+        for path in files {
+            let file = fs::File::open(&path).unwrap();
+            let (found, wanted) = crate::win::tests::who_has_access(&file);
+            assert!(found.contains(&wanted[0]), "{found:?}");
+            assert!(found.iter().all(|name| wanted.contains(name)), "{found:?}");
+            assert!(crate::win::is_ours(&file).unwrap());
+        }
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn long_paths_can_be_saved() {
+        let folder = temp_dir("long");
+        let deep = folder.join("d".repeat(120)).join("e".repeat(120));
+        let files = save(Path::new("a.wav"), Some(&deep), &sample()).unwrap();
+        assert!(files.iter().all(|f| f.is_file()));
         fs::remove_dir_all(folder).unwrap();
     }
 
