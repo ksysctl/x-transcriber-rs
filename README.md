@@ -13,7 +13,7 @@ For fully offline use, put the model files in a folder named `models` beside the
 
 ## Build
 
-Needs `git`, `curl`, `gcc`/`g++` and `python3-venv` on Linux. Everything else is installed into `.tools/` inside this folder, without sudo.
+Needs `git`, `curl`, `gcc`/`g++` and `python3-venv` on x86-64 Linux. Everything else is installed into `.tools/` inside this folder, without sudo. Those tools have fixed versions, and the setup stops if a download does not match its expected hash.
 
 ```bash
 git clone --recurse-submodules <this repository>
