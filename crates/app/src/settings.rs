@@ -1,7 +1,8 @@
 //! The few choices remembered between runs. No file names are stored.
 
 use std::{
-    fs, io,
+    fs::{self, File},
+    io::{self, Write},
     path::{Path, PathBuf},
 };
 
@@ -140,11 +141,29 @@ fn read(path: &Path) -> Result<Map<String, Value>, String> {
 fn write(path: &Path, value: &Value) -> io::Result<()> {
     let folder = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
     fs::create_dir_all(folder)?;
-    let temporary = path.with_extension(format!("json.{}.tmp", std::process::id()));
-    fs::write(&temporary, format!("{value:#}\n"))?;
-    fs::rename(&temporary, path).inspect_err(|_| {
-        let _ = fs::remove_file(&temporary);
-    })
+    let (temporary, mut file) = create_temporary(path)?;
+    let written = file.write_all(format!("{value:#}\n").as_bytes());
+    drop(file);
+    written
+        .and_then(|()| fs::rename(&temporary, path))
+        .inspect_err(|_| {
+            let _ = fs::remove_file(&temporary);
+        })
+}
+
+/// `create_new` never opens an existing file nor follows a link, so names that are
+/// taken, by a crash or by someone else, are skipped.
+fn create_temporary(path: &Path) -> io::Result<(PathBuf, File)> {
+    for counter in 0..100 {
+        let name = format!("json.{}-{counter}.tmp", std::process::id());
+        let temporary = path.with_extension(name);
+        match File::create_new(&temporary) {
+            Ok(file) => return Ok((temporary, file)),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Err(io::Error::other("too many temporary files"))
 }
 
 #[cfg(test)]
@@ -165,6 +184,23 @@ mod tests {
         settings.save_choices_to(&path).unwrap();
         assert_eq!(Settings::load_from(&path), Ok(settings));
         assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_are_never_written_through() {
+        let folder = temp_dir("settings-links");
+        let path = folder.join("settings.json");
+        let target = folder.join("target");
+        fs::write(&target, "precious").unwrap();
+        let (taken, file) = create_temporary(&path).unwrap();
+        drop(file);
+        fs::remove_file(&taken).unwrap();
+        std::os::unix::fs::symlink(&target, &taken).unwrap();
+        Settings::default().save_choices_to(&path).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"precious");
+        assert_eq!(Settings::load_from(&path), Ok(Settings::default()));
         fs::remove_dir_all(folder).unwrap();
     }
 
