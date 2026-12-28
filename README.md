@@ -23,6 +23,22 @@ cd x-transcriber-rs
 
 Builds use 2 jobs by default; set `JOBS=8` to go faster on a well-cooled machine.
 
+## Run
+
+```bash
+./dist/x-transcriber              # open the window
+./dist/x-transcriber FILE         # open it with a file already selected
+```
+
+On Windows, open `x-transcriber.exe`. The first time, press **Download** to get a model.
+
+To run from source while developing (after `./scripts/setup.sh` and `git submodule update --init --depth 1`):
+
+```bash
+source scripts/env.sh
+cargo run -p x-transcriber
+```
+
 ## Models
 
 | Name | File | Size | Notes |
