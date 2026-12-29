@@ -222,6 +222,7 @@ mod tests {
         let mut file = open_verified(&model, &path, &cancel).unwrap();
         file.read_to_end(&mut read).unwrap();
         assert_eq!(read, data);
+        drop(file);
 
         *data.last_mut().unwrap() ^= 1;
         std::fs::write(&path, &data).unwrap();

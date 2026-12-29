@@ -10,6 +10,8 @@ mod output;
 mod pipeline;
 mod settings;
 mod ui;
+#[cfg(windows)]
+mod win;
 
 use std::process::ExitCode;
 
