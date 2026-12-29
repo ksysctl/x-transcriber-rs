@@ -1,0 +1,6 @@
+# Build tools for x86-64 Windows, pinned to the hashes published on PyPI.
+# To update one: https://pypi.org/project/NAME/VERSION/#files, "view hashes".
+# cargo-zigbuild has no Windows wheel: setup.ps1 downloads it from GitHub.
+cmake==4.5.2 --hash=sha256:e09c9d6a270c6c2dbf3cc281003c2e9b99d6675a17256b6ea8bbf27be88c88e4
+ninja==1.13.2 --hash=sha256:1293f4078278b70d0ee4b6cc8f3a9e030656c9b2f59909970343c4fe76070118
+ziglang==0.17.1 --hash=sha256:69c3dfc3aff6a297ec4017aa904782c0e450eb988982d7f675d83edce27526fb
